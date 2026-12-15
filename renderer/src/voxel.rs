@@ -3184,6 +3184,7 @@ mod tests {
     /// under the whole building (it comes loose as bodies) and the physics' ticks after each: step and sync ms a
     /// frame, the bodies and how many sleep.
     #[test]
+    #[cfg(feature = "script")]
     #[ignore = "a measurement: VOXEL_PHYSICS=<bundle.js>"]
     fn voxel_level_physics() {
         let Ok(bundle) = std::env::var("VOXEL_PHYSICS") else { return println!("VOXEL_PHYSICS=<bundle.js>") };
@@ -3268,6 +3269,7 @@ mod tests {
     /// The trees of the benchmark level cut at the trunk (the destruction game's `topple`): what each crown does as a
     /// body, a second at a time: its speed, its spin, whether it sleeps; and the step's time.
     #[test]
+    #[cfg(feature = "script")]
     #[ignore = "a measurement: VOXEL_PHYSICS=<bundle.js>"]
     fn voxel_level_topple() {
         let Ok(bundle) = std::env::var("VOXEL_PHYSICS") else { return println!("VOXEL_PHYSICS=<bundle.js>") };

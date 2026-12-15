@@ -797,7 +797,8 @@ dependencies = [
 [[package]]
 name = "dlss_wgpu"
 version = "6.0.1"
-source = "git+https://github.com/bevyengine/dlss_wgpu.git?rev=b35069de8640bfae383e65a46b7d16058b2994d2#b35069de8640bfae383e65a46b7d16058b2994d2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "352bee62bf92cc42f47a46495793578d6603e79e8de39103b1f9b9b6f5016dd8"
 dependencies = [
  "ash",
  "bindgen",

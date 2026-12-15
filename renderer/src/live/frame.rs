@@ -290,6 +290,14 @@ impl LiveCore {
         if let Some(r) = self.rendering_control.as_ref().and_then(|c| c.take()) {
             self.set_rendering(r);
         }
+        if self.host_paced {
+            let _ = self.g.device.poll(wgpu::PollType::Poll);
+            let limit = self.frames_in_flight();
+            while self.inflight.len() >= limit {
+                self.inflight.pop_front();
+            }
+            return;
+        }
         let limit = self.frames_in_flight();
         if self.inflight.len() < limit {
             return;
@@ -1000,7 +1008,13 @@ impl LiveCore {
         };
         // Which passes this frame dispatches: each as it would run alone, then the native tier's fused passes in place of
         // their parts (layout::FUSED).
-        let base = |name: &str| !reconstruction.skips(name) && (self.view_mode != 0 || !layout::VIEW_MODE_PASSES.contains(&name)) && (tiles_on || name != layout::LIGHT_TILES_PASS) && decoupled_runs(decoupled, name) && (fog || !layout::FOG_PASSES.contains(&name));
+        let skip_for_linear = |name: &str| {
+            self.skip_post
+                && (name == "post"
+                    || name == "lum_blur"
+                    || (post_fx_count == 0 && name.starts_with("bloom_")))
+        };
+        let base = |name: &str| !reconstruction.skips(name) && (self.view_mode != 0 || !layout::VIEW_MODE_PASSES.contains(&name)) && (tiles_on || name != layout::LIGHT_TILES_PASS) && decoupled_runs(decoupled, name) && (fog || !layout::FOG_PASSES.contains(&name)) && !skip_for_linear(name);
         let fuse = self.fuse_passes && self.g.is_native_tier();
         let runs = |name: &str| layout::runs_fused(name, fuse, base);
         if let Some(p) = &self.profile {

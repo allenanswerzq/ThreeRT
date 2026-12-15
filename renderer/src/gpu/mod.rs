@@ -48,7 +48,7 @@ pub struct PagesEdit {
 }
 
 #[cfg(dlss)]
-pub(crate) type DlssSdk = std::sync::Arc<std::sync::Mutex<dlss_wgpu::DlssSdk>>;
+pub type DlssSdk = std::sync::Arc<std::sync::Mutex<dlss_wgpu::DlssSdk>>;
 
 /// Execution tier selected from the adapter's capabilities (`Gpu::tier`; `GpuOptions::tier` / `THREERT_TIER`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -888,6 +888,96 @@ async fn open_dlss(
 }
 
 impl Gpu {
+    /// Features ThreeRT benefits from on `adapter_features` (pass to a host's `wgpu::DeviceDescriptor`).
+    /// Hardware ray queries are requested when available; without them ThreeRT falls back to software BVH.
+    pub fn recommended_features(adapter_features: wgpu::Features) -> wgpu::Features {
+        let mut features = wgpu::Features::empty();
+        for f in [
+            wgpu::Features::EXPERIMENTAL_RAY_QUERY,
+            wgpu::Features::TIMESTAMP_QUERY,
+            wgpu::Features::SUBGROUP,
+            wgpu::Features::FLOAT32_FILTERABLE,
+        ] {
+            if adapter_features.contains(f) {
+                features |= f;
+            }
+        }
+        features
+    }
+
+    /// Limits ThreeRT requests on `adapter_limits` (pass to a host's `wgpu::DeviceDescriptor`).
+    pub fn recommended_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
+        let mut limits = wgpu::Limits::default().or_worse_values_from(adapter_limits);
+        limits.max_storage_buffer_binding_size = adapter_limits.max_storage_buffer_binding_size;
+        limits.max_buffer_size = adapter_limits.max_buffer_size;
+        limits.max_texture_array_layers = adapter_limits.max_texture_array_layers;
+        limits.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d;
+        limits.max_storage_buffers_per_shader_stage = adapter_limits.max_storage_buffers_per_shader_stage.min(31);
+        limits.max_buffers_and_acceleration_structures_per_shader_stage =
+            adapter_limits.max_buffers_and_acceleration_structures_per_shader_stage.min(31);
+        limits.max_acceleration_structures_per_shader_stage = adapter_limits.max_acceleration_structures_per_shader_stage;
+        limits.max_blas_geometry_count = adapter_limits.max_blas_geometry_count;
+        limits.max_blas_primitive_count = adapter_limits.max_blas_primitive_count;
+        limits.max_tlas_instance_count = adapter_limits.max_tlas_instance_count;
+        limits
+    }
+
+    /// Wraps an externally created `wgpu` device and queue (e.g. a host engine's shared GPU context)
+    /// so ThreeRT renders on the same device with zero CPU readback.
+    pub fn from_device(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        options: GpuOptions,
+    ) -> Result<Gpu> {
+        let adapter_info = adapter.get_info();
+        let dev_features = device.features();
+        let dev_limits = device.limits();
+        let force_web = options.tier == Some(PipelineTier::WebCompat);
+        let max_stage_storage_buffers = dev_limits.max_storage_buffers_per_shader_stage;
+        let merged = cfg!(target_arch = "wasm32")
+            || std::env::var("THREERT_MERGED").is_ok_and(|v| v == "1")
+            || max_stage_storage_buffers < 16;
+        let hwrt = !merged
+            && dev_features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+            && std::env::var("THREERT_HWRT").map(|v| v != "0").unwrap_or(true);
+        let tier = if !force_web && hwrt && !merged && max_stage_storage_buffers >= 16 {
+            PipelineTier::Native
+        } else {
+            PipelineTier::WebCompat
+        };
+        let timestamps = dev_features.contains(wgpu::Features::TIMESTAMP_QUERY);
+        let subgroups = !merged
+            && !force_web
+            && dev_features.contains(wgpu::Features::SUBGROUP)
+            && options.subgroups.unwrap_or(true);
+        let cache_feature = options
+            .pipeline_cache
+            .as_ref()
+            .and_then(|_| crate::pipeline_cache::PipelineCache::feature(&adapter, &adapter_info))
+            .filter(|f| dev_features.contains(*f));
+        Self::build_from_parts(
+            instance,
+            adapter,
+            adapter_info,
+            device,
+            queue,
+            options,
+            hwrt,
+            tier,
+            timestamps,
+            subgroups,
+            max_stage_storage_buffers,
+            merged,
+            cache_feature,
+            #[cfg(dlss)]
+            None,
+            #[cfg(dlss)]
+            false,
+        )
+    }
+
     /// The GPU, waited for (the native shell; a browser has `new_async`: nothing may block there).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new() -> Result<Gpu> {
@@ -944,7 +1034,6 @@ impl Gpu {
         } else {
             PipelineTier::WebCompat
         };
-        let native_tier = tier == PipelineTier::Native;
         let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let subgroups = !merged
             && !force_web
@@ -999,6 +1088,46 @@ impl Gpu {
         };
         #[cfg(not(dlss))]
         let (device, queue) = adapter.request_device(&device_desc).await?;
+        Self::build_from_parts(
+            instance,
+            adapter,
+            adapter_info,
+            device,
+            queue,
+            options,
+            hwrt,
+            tier,
+            timestamps,
+            subgroups,
+            max_stage_storage_buffers,
+            merged,
+            cache_feature,
+            #[cfg(dlss)]
+            dlss_sdk,
+            #[cfg(dlss)]
+            dlss_rr,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_from_parts(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        adapter_info: wgpu::AdapterInfo,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        options: GpuOptions,
+        hwrt: bool,
+        tier: PipelineTier,
+        timestamps: bool,
+        subgroups: bool,
+        max_stage_storage_buffers: u32,
+        merged: bool,
+        cache_feature: Option<wgpu::Features>,
+        #[cfg(dlss)] dlss_sdk: Option<DlssSdk>,
+        #[cfg(dlss)] dlss_rr: bool,
+    ) -> Result<Gpu> {
+        let native_tier = tier == PipelineTier::Native;
         let pipeline_cache = cache_feature.and_then(|_| crate::pipeline_cache::PipelineCache::open(&device, options.pipeline_cache.as_ref()?, &adapter_info));
         let whole_tables = !merged && !options.table_views_on(merged, cfg!(target_os = "android"));
         let switches = options.kernel;
@@ -1066,6 +1195,23 @@ impl Gpu {
         { self.dlss_sdk.is_some() }
         #[cfg(not(dlss))]
         { false }
+    }
+
+    /// Whether this device also reported DLSS Ray Reconstruction support.
+    pub fn dlss_rr_supported(&self) -> bool {
+        #[cfg(dlss)]
+        { self.dlss_sdk.is_some() && self.dlss_rr }
+        #[cfg(not(dlss))]
+        { false }
+    }
+
+    /// Attaches an externally initialized NVIDIA DLSS SDK handle (for example from a host engine)
+    /// to a `Gpu` created via [`Gpu::from_device`].
+    #[cfg(dlss)]
+    pub fn with_dlss_sdk(mut self, sdk: DlssSdk, ray_reconstruction: bool) -> Self {
+        self.dlss_sdk = Some(sdk);
+        self.dlss_rr = ray_reconstruction;
+        self
     }
 
     /// Whether this device's kernel buffers have the loop guard's count (`guard_room`; always in the merged layout).

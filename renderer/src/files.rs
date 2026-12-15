@@ -266,18 +266,24 @@ pub fn gltf(path: &Path) -> gltf::Result<gltf::Gltf> {
     return gltf::Gltf::from_slice(&read(path).map_err(gltf::Error::Io)?);
 }
 
-/// A render preset's JSON: `<dir>/<name>.json`; in a browser, the two the engine ships, compiled in.
+/// A render preset's JSON: `<dir>/<name>.json`, falling back to the built-in presets when not present on disk.
 pub fn preset(dir: &Path, name: &str) -> std::io::Result<Vec<u8>> {
     #[cfg(not(target_arch = "wasm32"))]
-    return std::fs::read(dir.join(format!("{name}.json")));
-    #[cfg(target_arch = "wasm32")]
     {
-        let _ = dir;
-        match name {
-            "cinematic" => Ok(include_bytes!("../../presets/cinematic.json").to_vec()),
-            "preview" => Ok(include_bytes!("../../presets/preview.json").to_vec()),
-            other => Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("preset {other}: a browser build has cinematic and preview"))),
+        match std::fs::read(dir.join(format!("{name}.json"))) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
+    }
+    let _ = dir;
+    match name {
+        "cinematic" => Ok(include_bytes!("../../presets/cinematic.json").to_vec()),
+        "preview" => Ok(include_bytes!("../../presets/preview.json").to_vec()),
+        other => Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("preset {other}: built-in presets are cinematic and preview"),
+        )),
     }
 }
 

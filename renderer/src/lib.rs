@@ -5,7 +5,7 @@ pub mod api;
 #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
 pub mod audio;
 pub mod bvh;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "script", not(target_arch = "wasm32")))]
 pub mod canvas2d;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod compare;
@@ -28,11 +28,11 @@ pub mod merged;
 pub mod post;
 pub mod procasset;
 pub mod scene;
-#[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "script", target_os = "macos", not(target_arch = "wasm32")))]
 mod jsc_host;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "script", not(target_arch = "wasm32")))]
 pub mod hostfn;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "script", not(target_arch = "wasm32")))]
 pub mod script;
 pub mod skin;
 pub mod sample;
@@ -42,16 +42,20 @@ pub mod tangents;
 pub mod units;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod userfiles;
-#[cfg(test)]
+#[cfg(all(test, feature = "script"))]
 mod units_cost;
 pub mod texpack;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
 pub mod view;
 pub mod physics;
 pub mod pipeline_cache;
 pub mod voxel;
 pub mod world;
 
+#[cfg(dlss)]
+pub use dlss_wgpu;
+pub use glam;
+pub use voxel_core;
 use glam::{Vec3, Vec3A};
 use std::path::PathBuf;
 use web_time::Instant;

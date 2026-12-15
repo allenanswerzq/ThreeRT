@@ -37,16 +37,16 @@ use crate::heap::{Heap, Section, Stream, Table};
 use crate::world::World;
 use crate::{gpu, post, scene, tables};
 // (The headless runner, `session`, native only, is what uses all of it.)
-#[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
+#[cfg_attr(any(target_arch = "wasm32", not(feature = "script")), allow(unused_imports))]
 use anyhow::{anyhow, Result};
 use glam::Vec3;
-#[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
+#[cfg_attr(any(target_arch = "wasm32", not(feature = "script")), allow(unused_imports))]
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
-#[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
+#[cfg_attr(any(target_arch = "wasm32", not(feature = "script")), allow(unused_imports))]
 use std::time::Duration;
 use web_time::Instant;
 
@@ -63,14 +63,14 @@ mod load;
 mod post_fx;
 mod reconstruction;
 mod rendering;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "script", not(target_arch = "wasm32")))]
 mod session;
 mod state;
 mod targets;
 #[cfg(test)]
 pub(crate) use targets::live_source;
 pub(crate) use targets::Targets;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "script", not(target_arch = "wasm32")))]
 pub use session::{parse_cmd, parse_launch, parse_opts, run, save_bgra};
 pub use frame_gen::FrameGenerationStatus;
 pub use reconstruction::{JointGuides, JointProvider, Method, Prepared, Reconstruction, ReconstructionFrame, ReconstructionSize, ReconstructionStatus, Skip, UpscaleProvider};
@@ -325,6 +325,11 @@ pub struct LiveCore {
     blur: (f32, f32),
     /// Last submission of each frame still on the GPU (at most two frames in flight).
     inflight: std::collections::VecDeque<wgpu::SubmissionIndex>,
+    /// When true, the host engine owns frame pacing so `wait_for_frame_slot` never blocks on `device.poll(Wait)`.
+    host_paced: bool,
+    /// When true, skips ThreeRT's display tonemap (`post`) and unused bloom/local-exposure passes so an
+    /// embedding host can consume `linear_buffer()` directly in its own HDR post-processing pipeline.
+    skip_post: bool,
     pub gpu_ms: f32,
     /// The frame `gpu_ms` timed (it lags by the frames in flight).
     gpu_frame: u32,
@@ -710,11 +715,28 @@ impl LiveCore {
         let mut core = LiveCore {
             kernel: None,
             more_features: Default::default(),
-            reconstructor, frame_gen, quality: Quality::Native, latency: Latency::Auto, rendering_control: None, pending_emitters: vec![], weights_dirty: true, weights: None, slot_used: false, flipped: vec![], top_builds: 0, particle_spawns: Default::default(), grid_sources: Default::default(), g, passes, targets, sc, view, adapted_exposure, env, presets: presets.to_path_buf(), assets: assets.to_path_buf(), w, h, seq: 0, aspect: w as f32 / h as f32, cam, prev_cam: cam, prev_cam_vel: glam::Vec3::ZERO, prev_cam_ang_vel: glam::Vec3::ZERO, prev_cam_zoom_vel: 0.0, prev_cam_dt: 0.0, prev_cam_time: 0.0, frame: 0, history_len: 0.0, reset: true, bloom: Default::default(), vignette: 0.0, post: [0.0; 4], lens: [0.0; 4], lens2: [0.0; 4], lens3: [1.0, 1.0, 1.0, 0.0], post_fx: None, post_shaders: vec![], blur: (0.0, 0.0), inflight: Default::default(), gpu_ms: 0.0, gpu_frame: 0, gpu_trace_ms: 0.0, gpu_fg_ms: 0.0, edit_ms: 0.0, instanced_ms: 0.0, build_ms: 0.0, edit_split: EditSplit::default(), rebuild_ms: 0.0, fallback: None, fallbacks: 0, bounces: 4, rays: true, direct_pass: std::env::var("THREERT_DIRECT_PASS").map_or(true, |v| v != "0"), light_reuse: std::env::var("THREERT_LIGHT_REUSE").map_or(true, |v| v != "0"), indirect_reuse: std::env::var("THREERT_INDIRECT_REUSE").map_or(true, |v| v != "0"), adaptive_cache: std::env::var("THREERT_ADAPTIVE_CACHE").map_or(true, |v| v != "0"), adaptive_guides: std::env::var("THREERT_ADAPTIVE_GUIDES").map_or(true, |v| v != "0"), adaptive_direct: std::env::var("THREERT_ADAPTIVE_DIRECT").map_or(true, |v| v != "0"), adaptive_finish: std::env::var("THREERT_ADAPTIVE_FINISH").map_or(true, |v| v != "0"), fast_bounce: std::env::var("THREERT_FAST_BOUNCE").map_or(true, |v| v != "0"), fuse_passes: std::env::var("THREERT_FUSE").map_or(true, |v| v != "0"), adaptive_indirect: std::env::var("THREERT_ADAPTIVE_INDIRECT").map_or(true, |v| v != "0"), lreuse_cap: 0, lreuse_fresh: true, ireuse_fresh: true, view_mode: std::env::var("THREERT_VIEW_MODE").ok().and_then(|v| v.parse().ok()).unwrap_or(0), fixed_dt: None, triangles, scene_name, time: 0.0, frame_dt: 1.0 / 60.0, drawn_time: 0.0, last_frame: Instant::now(), post_key: String::new(), tone: Default::default(), render_scale: 1.0, dynamic_res: false, min_scale: MIN_SCALE, display_scale: 1.0, over_budget: (0, 0), born: Instant::now(), governed: Instant::now(), profile, timer, cache, kernel_bg, tl_kernel_bg, emitters_moved: false, emitters_reweigh: false,  pose_spans: vec![], vertex_spans: vec![], vertex_ran: false, pose_reposed: false, inst_moving: vec![], inst_moved: false, prev_isz: (0, 0), prev_decoupled: false, prev_fog: false, light_tiles: None, lit_changed: 0, cache_born: 0, spark_lights: false, shown_spp: 1, cpu_skin_ms: 0.0, cpu_upload_ms: 0.0, gpu_blas_ms: 0.0, cpu_wait_ms: 0.0, pending_wait_ms: 0.0, guard_trips: guard_read.as_ref().map(|_| 0), guard_read };
+            reconstructor, frame_gen, quality: Quality::Native, latency: Latency::Auto, rendering_control: None, pending_emitters: vec![], weights_dirty: true, weights: None, slot_used: false, flipped: vec![], top_builds: 0, particle_spawns: Default::default(), grid_sources: Default::default(), g, passes, targets, sc, view, adapted_exposure, env, presets: presets.to_path_buf(), assets: assets.to_path_buf(), w, h, seq: 0, aspect: w as f32 / h as f32, cam, prev_cam: cam, prev_cam_vel: glam::Vec3::ZERO, prev_cam_ang_vel: glam::Vec3::ZERO, prev_cam_zoom_vel: 0.0, prev_cam_dt: 0.0, prev_cam_time: 0.0, frame: 0, history_len: 0.0, reset: true, bloom: Default::default(), vignette: 0.0, post: [0.0; 4], lens: [0.0; 4], lens2: [0.0; 4], lens3: [1.0, 1.0, 1.0, 0.0], post_fx: None, post_shaders: vec![], blur: (0.0, 0.0), inflight: Default::default(), host_paced: false, skip_post: false, gpu_ms: 0.0, gpu_frame: 0, gpu_trace_ms: 0.0, gpu_fg_ms: 0.0, edit_ms: 0.0, instanced_ms: 0.0, build_ms: 0.0, edit_split: EditSplit::default(), rebuild_ms: 0.0, fallback: None, fallbacks: 0, bounces: 4, rays: true, direct_pass: std::env::var("THREERT_DIRECT_PASS").map_or(true, |v| v != "0"), light_reuse: std::env::var("THREERT_LIGHT_REUSE").map_or(true, |v| v != "0"), indirect_reuse: std::env::var("THREERT_INDIRECT_REUSE").map_or(true, |v| v != "0"), adaptive_cache: std::env::var("THREERT_ADAPTIVE_CACHE").map_or(true, |v| v != "0"), adaptive_guides: std::env::var("THREERT_ADAPTIVE_GUIDES").map_or(true, |v| v != "0"), adaptive_direct: std::env::var("THREERT_ADAPTIVE_DIRECT").map_or(true, |v| v != "0"), adaptive_finish: std::env::var("THREERT_ADAPTIVE_FINISH").map_or(true, |v| v != "0"), fast_bounce: std::env::var("THREERT_FAST_BOUNCE").map_or(true, |v| v != "0"), fuse_passes: std::env::var("THREERT_FUSE").map_or(true, |v| v != "0"), adaptive_indirect: std::env::var("THREERT_ADAPTIVE_INDIRECT").map_or(true, |v| v != "0"), lreuse_cap: 0, lreuse_fresh: true, ireuse_fresh: true, view_mode: std::env::var("THREERT_VIEW_MODE").ok().and_then(|v| v.parse().ok()).unwrap_or(0), fixed_dt: None, triangles, scene_name, time: 0.0, frame_dt: 1.0 / 60.0, drawn_time: 0.0, last_frame: Instant::now(), post_key: String::new(), tone: Default::default(), render_scale: 1.0, dynamic_res: false, min_scale: MIN_SCALE, display_scale: 1.0, over_budget: (0, 0), born: Instant::now(), governed: Instant::now(), profile, timer, cache, kernel_bg, tl_kernel_bg, emitters_moved: false, emitters_reweigh: false,  pose_spans: vec![], vertex_spans: vec![], vertex_ran: false, pose_reposed: false, inst_moving: vec![], inst_moved: false, prev_isz: (0, 0), prev_decoupled: false, prev_fog: false, light_tiles: None, lit_changed: 0, cache_born: 0, spark_lights: false, shown_spp: 1, cpu_skin_ms: 0.0, cpu_upload_ms: 0.0, gpu_blas_ms: 0.0, cpu_wait_ms: 0.0, pending_wait_ms: 0.0, guard_trips: guard_read.as_ref().map(|_| 0), guard_read };
         core.spark_lights = core.sc.tables.emitter_tris.iter().any(|e| e.nominal);
         core.apply_post();
         core.sync_post_fx(world);
         Ok(core)
+    }
+
+    /// Lets a host engine (such as Bevy) own swapchain frame pacing instead of blocking inside `wait_for_frame_slot`.
+    pub fn set_host_paced(&mut self, host_paced: bool) {
+        self.host_paced = host_paced;
+    }
+
+    /// Skips ThreeRT's display tonemap (`post`) and unused bloom/local-exposure passes so an
+    /// embedding host can consume [`Self::linear_buffer`] in its own HDR post-processing chain.
+    /// Auto-exposure metering (`lum_down` / `exposure`) and any custom `PostFunction` passes still run.
+    pub fn set_skip_post(&mut self, skip_post: bool) {
+        self.skip_post = skip_post;
+    }
+
+    /// Whether ThreeRT's final display `post` pass is skipped.
+    pub fn skip_post(&self) -> bool {
+        self.skip_post
     }
 
     /// Change the rendering settings given (live/rendering.rs); from the next frame.
@@ -1248,6 +1270,28 @@ impl LiveCore {
         &self.targets.out
     }
 
+    /// Pre-tonemap linear HDR radiance buffer (`w * h` `vec4<f32>` values, RGB in nits before
+    /// exposure and tonemapping) written by `LiveCore::render`.
+    pub fn linear_buffer(&self) -> &gpu::Buf {
+        self.targets.buf("fa")
+    }
+
+    /// Auto-exposure state buffer (`ae_state`, `array<vec4<f32>, 2>` where `[0].x` is the
+    /// adapted linear exposure multiplier and `[0].w > 0.5` indicates valid state).
+    pub fn exposure_state_buffer(&self) -> &gpu::Buf {
+        self.targets.buf("ae_state")
+    }
+
+    /// Manual linear exposure multiplier (`2^(-ev100)`).
+    pub fn manual_exposure(&self) -> f32 {
+        self.view.exposure
+    }
+
+    /// Whether histogram auto-exposure (`ae_state[0].x`) is active on this view.
+    pub fn auto_exposure_enabled(&self) -> bool {
+        self.view.exposure_settings.ae2[3] > 0.5
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     /// Reads back the last rendered frame's sRGB BGRA8 pixels (`w * h * 4` bytes). Waits for the GPU.
     pub fn read_bgra(&self) -> Result<Vec<u8>> {
@@ -1552,6 +1596,7 @@ mod timer_tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "script")]
     fn a_view_in_physical_pixels_starts_with_dynamic_resolution() {
         let opts = |extra: &[&str]| parse_opts(&["threert-render", "live", "game.js"].iter().chain(extra).map(|a| a.to_string()).collect::<Vec<_>>()).unwrap();
         assert_eq!(opts(&[]).scale, Some(1.0));
@@ -1563,6 +1608,7 @@ mod timer_tests {
     /// `--spp N` fixes the samples a frame at any render scale; without it a frame below full resolution traces
     /// one, and one at full resolution what its time has room for, up to the cap.
     #[test]
+    #[cfg(feature = "script")]
     fn the_samples_a_frame_are_the_governors_unless_they_are_fixed() {
         let opts = |extra: &[&str]| parse_opts(&["threert-render", "live", "game.js"].iter().chain(extra).map(|a| a.to_string()).collect::<Vec<_>>());
         assert_eq!(opts(&[]).unwrap().spp, None);

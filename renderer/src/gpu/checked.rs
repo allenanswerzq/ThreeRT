@@ -238,8 +238,8 @@ pub fn taken<T>(_: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, String>
 
 /// A line of the engine's about the game's code, to the game's log.
 pub fn game_error(msg: &str) {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(feature = "script", not(target_arch = "wasm32")))]
     crate::script::engine_log("error", msg);
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", not(feature = "script")))]
     eprintln!("{msg}");
 }
